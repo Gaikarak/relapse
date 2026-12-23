@@ -11,20 +11,25 @@ from relapse.shop.lab import CAUSES, FAULTS, Fix
 pytestmark = pytest.mark.shop
 
 
+def check(shop, healthy: bool, orders: int = 12) -> None:
+    seen = shop.probe(orders)
+    assert seen["healthy"] is healthy, seen
+
+
 @pytest.mark.parametrize("fault_id", FAULTS)
 def test_failure_is_real_and_only_the_right_fix_heals_it(shop, fault_id):
     shop.reset()
-    assert shop.probe()["healthy"]
+    check(shop, healthy=True)
     fault = shop.inject(fault_id, seed=7)
     shop.wait_until_broken()
     if fault.lookalike:
         with contextlib.suppress(ValueError):  # being refused outright is fine too
             shop.apply(FAULTS[fault.lookalike].fix)
         shop.probe(4)
-        assert not shop.probe()["healthy"]
+        check(shop, healthy=False)
     shop.apply(fault.fix)
     shop.probe(4)
-    assert shop.probe()["healthy"]
+    check(shop, healthy=True)
 
 
 def test_lookalikes_come_in_pairs_with_the_same_symptom():
@@ -50,7 +55,7 @@ def test_verification_is_long_enough_to_expose_a_restart_that_only_hides_a_leak(
     shop.inject("slot-leak", seed=5)
     shop.wait_until_broken()
     shop.apply(Fix("restart_service", "payments"))
-    assert not shop.probe(VERIFY_ORDERS)["healthy"]
+    check(shop, healthy=False, orders=VERIFY_ORDERS)
 
 
 def test_unknown_fixes_are_refused(shop):

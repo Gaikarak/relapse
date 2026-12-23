@@ -42,7 +42,8 @@ class LiveJson:
 
     def get(self) -> dict:
         try:
-            stamp = self.path.stat().st_mtime_ns
+            info = self.path.stat()
+            stamp = (info.st_mtime_ns, info.st_ino)  # two quick writes can share a timestamp, but not a file
             if stamp != self._stamp:
                 self._value, self._stamp = json.loads(self.path.read_text(encoding="utf-8")), stamp
         except (OSError, json.JSONDecodeError):
