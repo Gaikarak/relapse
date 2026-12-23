@@ -1,6 +1,7 @@
 """Every planted failure really breaks the shop, its fix really heals it, and its lookalike's fix does not."""
 
 import contextlib
+import sqlite3
 
 import pytest
 
@@ -11,20 +12,25 @@ from relapse.shop.lab import CAUSES, FAULTS, Fix
 pytestmark = pytest.mark.shop
 
 
+def check(shop, healthy: bool, orders: int = 12) -> None:
+    seen = shop.probe(orders)
+    assert seen["healthy"] is healthy, seen
+
+
 @pytest.mark.parametrize("fault_id", FAULTS)
 def test_failure_is_real_and_only_the_right_fix_heals_it(shop, fault_id):
     shop.reset()
-    assert shop.probe()["healthy"]
+    check(shop, healthy=True)
     fault = shop.inject(fault_id, seed=7)
     shop.wait_until_broken()
     if fault.lookalike:
         with contextlib.suppress(ValueError):  # being refused outright is fine too
             shop.apply(FAULTS[fault.lookalike].fix)
         shop.probe(4)
-        assert not shop.probe()["healthy"]
+        check(shop, healthy=False)
     shop.apply(fault.fix)
     shop.probe(4)
-    assert shop.probe()["healthy"]
+    check(shop, healthy=True)
 
 
 def test_lookalikes_come_in_pairs_with_the_same_symptom():
@@ -50,13 +56,24 @@ def test_verification_is_long_enough_to_expose_a_restart_that_only_hides_a_leak(
     shop.inject("slot-leak", seed=5)
     shop.wait_until_broken()
     shop.apply(Fix("restart_service", "payments"))
-    assert not shop.probe(VERIFY_ORDERS)["healthy"]
+    check(shop, healthy=False, orders=VERIFY_ORDERS)
 
 
 def test_unknown_fixes_are_refused(shop):
     for fix in (Fix("format_disk", "orders"), Fix("restore_config", "orders", "no_such_setting"), Fix("stop_job", "inventory")):
         with pytest.raises(ValueError):
             shop.apply(fix)
+
+
+def test_a_fix_blocked_by_a_lock_is_refused_instead_of_crashing(shop):
+    shop.reset()
+    holder = sqlite3.connect(shop.runtime / "inventory.sqlite", isolation_level=None)
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        with pytest.raises(ValueError, match="locked"):
+            shop.apply(Fix("rebuild_index", "inventory"))
+    finally:
+        holder.close()
 
 
 def test_scripted_investigator_has_a_rule_for_every_cause():

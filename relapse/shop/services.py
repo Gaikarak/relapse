@@ -109,6 +109,7 @@ def inventory() -> Service:
 
     def reserve(sku: str, quantity: int) -> int:
         conn = sqlite3.connect(db_path, timeout=1.5)
+        conn.execute("PRAGMA synchronous=OFF")  # the shop is rebuilt on every reset, so a slow disk must not look like a failure
         try:
             stock = sum(conn.execute(STOCK_SQL, (sku, w)).fetchone()[0] for w in range(WAREHOUSES))
             if stock >= quantity:

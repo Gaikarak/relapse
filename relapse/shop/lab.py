@@ -22,11 +22,12 @@ from pathlib import Path
 import httpx
 
 from .common import SERVICES, write_json
-from .services import WAREHOUSES
+from .services import STOCK_SQL, WAREHOUSES
 
 SKUS = ["kettle", "lamp", "desk", "chair", "mug", "radio", "clock", "fan"]
 TOPOLOGY = {"storefront": ["orders"], "orders": ["inventory", "payments"], "inventory": ["inventory-db"], "payments": ["bank"]}
 SECRET_KEYS = {"bank_key"}
+SLOW_READ_S = 0.9  # how long reading stock without the index must take, on whatever machine this runs
 
 
 @dataclass(frozen=True)
@@ -93,16 +94,23 @@ class Lab:
                              "max_concurrency": 16, "receipt_footer": "Thank you"}}
 
     def _template_db(self) -> Path:
-        """200k stock movements, built once and copied for every reset."""
+        """Stock movements, built once and copied for every reset. A fast machine gets more rows, so a lost index always hurts."""
         path = self.root / "inventory-template.sqlite"
         if not path.exists():
             tmp = path.with_suffix(f".{uuid.uuid4().hex[:6]}")
             conn, rng = sqlite3.connect(tmp), random.Random(7)
             conn.execute("CREATE TABLE movements (id INTEGER PRIMARY KEY, sku TEXT, warehouse INTEGER, delta INTEGER, note TEXT)")
             conn.execute("CREATE TABLE reservations (id INTEGER PRIMARY KEY, sku TEXT, quantity INTEGER, at REAL)")
-            conn.executemany("INSERT INTO movements (sku, warehouse, delta, note) VALUES (?, ?, ?, ?)",
-                             ((rng.choice(SKUS) + f"-{rng.randrange(400)}", rng.randrange(WAREHOUSES), rng.randint(1, 9), "x" * 90)
-                              for _ in range(400_000)))
+            unindexed = STOCK_SQL.replace("movements", "movements NOT INDEXED")
+            for _ in range(8):
+                conn.executemany("INSERT INTO movements (sku, warehouse, delta, note) VALUES (?, ?, ?, ?)",
+                                 ((rng.choice(SKUS) + f"-{rng.randrange(400)}", rng.randrange(WAREHOUSES), rng.randint(1, 9), "x" * 90)
+                                  for _ in range(200_000)))
+                start = time.perf_counter()
+                for w in range(WAREHOUSES):
+                    conn.execute(unindexed, (SKUS[0], w)).fetchone()
+                if time.perf_counter() - start > SLOW_READ_S:
+                    break
             conn.executemany("INSERT INTO movements (sku, warehouse, delta, note) VALUES (?, ?, ?, '')",
                              [(sku, w, 1_000_000) for sku in SKUS for w in range(WAREHOUSES)])
             conn.execute("CREATE INDEX idx_movements_sku ON movements (sku, warehouse, delta)")
@@ -141,6 +149,8 @@ class Lab:
         for name in SERVICES:
             self._spawn(name)
         self._wait_up(SERVICES)
+        for _ in range(3):  # the first orders open connections and fill caches; nobody should be judged on those
+            self.checkout()
         self.results.clear()
 
     def _spawn(self, name: str) -> None:
@@ -283,9 +293,13 @@ class Lab:
             self._wait_up([fix.service])
             self.note_change(fix.service, "restart", f"{fix.service} restarted")
         elif fix.action == "rebuild_index":
-            conn = sqlite3.connect(self.runtime / "inventory.sqlite", timeout=20)
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_movements_sku ON movements (sku, warehouse, delta)")
-            conn.close()
+            conn = sqlite3.connect(self.runtime / "inventory.sqlite", timeout=8)
+            try:
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_movements_sku ON movements (sku, warehouse, delta)")
+            except sqlite3.OperationalError as e:
+                raise ValueError(f"the index could not be rebuilt: {e}") from None
+            finally:
+                conn.close()
             self.note_change("inventory", "database", "index idx_movements_sku created")
         elif fix.action == "stop_job":
             if not self.job or self.job.poll() is not None:
