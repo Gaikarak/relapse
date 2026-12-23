@@ -1,0 +1,14 @@
+services:
+  relapse:
+    build:
+      context: .
+      args:
+        EXTRAS: ${RELAPSE_EXTRAS:-}
+    ports: ["8000:8000"]
+    env_file:
+      - path: .env
+        required: false
+    volumes: ["memory:/data"]
+
+volumes:
+  memory:
