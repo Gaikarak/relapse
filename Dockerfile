@@ -5,7 +5,7 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM python:3.12-slim
+FROM python:3.13-slim
 # Add the knowledge graph with: docker build --build-arg EXTRAS=[cognee] .
 ARG EXTRAS=""
 WORKDIR /app
