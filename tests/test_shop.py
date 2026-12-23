@@ -1,6 +1,7 @@
 """Every planted failure really breaks the shop, its fix really heals it, and its lookalike's fix does not."""
 
 import contextlib
+import sqlite3
 
 import pytest
 
@@ -62,6 +63,17 @@ def test_unknown_fixes_are_refused(shop):
     for fix in (Fix("format_disk", "orders"), Fix("restore_config", "orders", "no_such_setting"), Fix("stop_job", "inventory")):
         with pytest.raises(ValueError):
             shop.apply(fix)
+
+
+def test_a_fix_blocked_by_a_lock_is_refused_instead_of_crashing(shop):
+    shop.reset()
+    holder = sqlite3.connect(shop.runtime / "inventory.sqlite", isolation_level=None)
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        with pytest.raises(ValueError, match="locked"):
+            shop.apply(Fix("rebuild_index", "inventory"))
+    finally:
+        holder.close()
 
 
 def test_scripted_investigator_has_a_rule_for_every_cause():

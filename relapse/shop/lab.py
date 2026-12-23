@@ -293,9 +293,13 @@ class Lab:
             self._wait_up([fix.service])
             self.note_change(fix.service, "restart", f"{fix.service} restarted")
         elif fix.action == "rebuild_index":
-            conn = sqlite3.connect(self.runtime / "inventory.sqlite", timeout=20)
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_movements_sku ON movements (sku, warehouse, delta)")
-            conn.close()
+            conn = sqlite3.connect(self.runtime / "inventory.sqlite", timeout=8)
+            try:
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_movements_sku ON movements (sku, warehouse, delta)")
+            except sqlite3.OperationalError as e:
+                raise ValueError(f"the index could not be rebuilt: {e}") from None
+            finally:
+                conn.close()
             self.note_change("inventory", "database", "index idx_movements_sku created")
         elif fix.action == "stop_job":
             if not self.job or self.job.poll() is not None:
